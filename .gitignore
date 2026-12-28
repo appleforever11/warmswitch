@@ -1,0 +1,12 @@
+# build outputs
+build/
+*.o
+*.d
+*.elf
+*.nacp
+*.nro
+*.nso
+*.nsp
+*.zip
+# the ctl NRO is 1.4 MB because it embeds the painting; ship via Releases, not git
+__pycache__/
