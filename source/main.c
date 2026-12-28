@@ -215,7 +215,7 @@ static void repaint(Screen0* s0, UiCtx* s) {
 // --------------------------------------------------------------------------
 static void save_config(const UiCtx* s) {
     TintConfig c;
-    tint_config_load(&c);                 // keep schedule/autostop settings from disk
+    tint_config_load(&c);                 // keep autostop setting from disk
     c.enabled  = s->enabled;
     c.a_pct    = (int)s->dim_pct;
     c.f        = (int)s->floor_v;
@@ -346,10 +346,8 @@ int main(int argc, char** argv) {
         tint_logf("no config file yet: using defaults (2850K preset A=%d%% F=%d enabled=1)", cfg.a_pct, cfg.f);
     }
     const int autostop_sec = cfg.autostop_sec;   // daemon-only safety timeout (0 = off; UI never auto-exits on it)
-    tint_logf("config: enabled=%d A=%d%% F=%d schedule=%d %02d:%02d-%02d:%02d autostop_sec=%d",
-              cfg.enabled, cfg.a_pct, cfg.f, cfg.schedule,
-              cfg.sched_start / 60, cfg.sched_start % 60,
-              cfg.sched_end / 60, cfg.sched_end % 60, autostop_sec);
+    tint_logf("config: enabled=%d A=%d%% F=%d autostop_sec=%d",
+              cfg.enabled, cfg.a_pct, cfg.f, autostop_sec);
     tint_logf("fsInitialize rc=%#x fsdevMountSdmc rc=%#x", rc_fs, rc_sd);
     tint_logf("daemon autostop_sec=%d (safety timeout applies to plugin only; UI closes on + or HOME)", autostop_sec);
 

@@ -692,13 +692,11 @@ static int plugin_work(void* ctx) {
             }
         }
 
-        const int scheduled = tint_schedule_active(&cfg, tint_local_minute_of_day());
-        const int want = cfg.enabled && scheduled && g_sd_mounted && gate_allow;
+        const int want = cfg.enabled && g_sd_mounted && gate_allow;
 
         if (!want) {
             const char* why = !g_sd_mounted ? "no SD card" :
                               !cfg.enabled ? "disabled in config" :
-                              !scheduled ? "outside schedule" :
                               asleep ? "lock screen / sleep (m2 off -> system owns screen)" :
                               qs_open ? "quick settings / power menu open" : "settling after menu/press";
             hide_tint(&p, why);

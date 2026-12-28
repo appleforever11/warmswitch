@@ -11,9 +11,6 @@ void tint_config_defaults(TintConfig* c) {
     c->enabled  = 1;
     c->a_pct    = 18;   // 2850 K Night Light default preset
     c->f        = 11;
-    c->schedule = 0;
-    c->sched_start = 22 * 60;   // 22:00
-    c->sched_end   = 6 * 60;    // 06:00
     c->ui_owner = 0;
     c->heartbeat_ms = 0;
     c->autostop_sec = 0;    // persistent by default (user opted in; >0 = optional safety timer)
@@ -26,13 +23,6 @@ static void trim(char* s) {
     size_t i = 0;
     while (s[i] == ' ' || s[i] == '\t') i++;
     if (i) memmove(s, s + i, n - i + 1);
-}
-
-static int parse_hhmm(const char* v) {
-    int hh = 0, mm = 0;
-    if (sscanf(v, "%d:%d", &hh, &mm) != 2) return -1;
-    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return -1;
-    return hh * 60 + mm;
 }
 
 void tint_config_parse(const char* text, TintConfig* c) {
@@ -62,9 +52,8 @@ void tint_config_parse(const char* text, TintConfig* c) {
         if      (!strcmp(key, "enabled"))     c->enabled  = atoi(val) ? 1 : 0;
         else if (!strcmp(key, "a"))           c->a_pct    = atoi(val);
         else if (!strcmp(key, "f"))           c->f        = atoi(val);
-        else if (!strcmp(key, "schedule"))    c->schedule = atoi(val) ? 1 : 0;
-        else if (!strcmp(key, "sched_start")) { int m = parse_hhmm(val); if (m >= 0) c->sched_start = m; }
-        else if (!strcmp(key, "sched_end"))   { int m = parse_hhmm(val); if (m >= 0) c->sched_end = m; }
+        // schedule/sched_start/sched_end were removed (vestigial, no UI):
+        // old config files that still contain them are silently ignored.
         else if (!strcmp(key, "ui_owner"))    c->ui_owner = atoi(val) ? 1 : 0;
         else if (!strcmp(key, "heartbeat"))   c->heartbeat_ms = strtoull(val, NULL, 10);
         else if (!strcmp(key, "autostop_sec")) c->autostop_sec = atoi(val);
@@ -74,8 +63,6 @@ void tint_config_parse(const char* text, TintConfig* c) {
     if (c->a_pct > TINT_A_MAX) c->a_pct = TINT_A_MAX;
     if (c->f < 0)            c->f = 0;
     if (c->f > TINT_F_MAX)   c->f = TINT_F_MAX;
-    if (c->sched_start < 0 || c->sched_start > 24 * 60 - 1) c->sched_start = 0;
-    if (c->sched_end < 0 || c->sched_end > 24 * 60 - 1)     c->sched_end = 0;
     if (c->autostop_sec < 0) c->autostop_sec = 0;
 }
 
@@ -87,15 +74,10 @@ int tint_config_format(const TintConfig* c, char* buf, int cap) {
         "enabled=%d\n"
         "a=%d\n"
         "f=%d\n"
-        "schedule=%d\n"
-        "sched_start=%02d:%02d\n"
-        "sched_end=%02d:%02d\n"
         "ui_owner=%d\n"
         "heartbeat=%llu\n"
         "autostop_sec=%d\n",
-        c->enabled ? 1 : 0, c->a_pct, c->f, c->schedule ? 1 : 0,
-        c->sched_start / 60, c->sched_start % 60,
-        c->sched_end / 60, c->sched_end % 60,
+        c->enabled ? 1 : 0, c->a_pct, c->f,
         c->ui_owner ? 1 : 0, (unsigned long long)c->heartbeat_ms,
         c->autostop_sec);
     return n < 0 ? 0 : (n >= cap ? cap - 1 : n);
@@ -146,24 +128,4 @@ int tint_config_ui_active(const TintConfig* c, u64 now_ms) {
     if (!c->ui_owner) return 0;
     if (now_ms < c->heartbeat_ms) return 0;              // clock went backwards
     return (now_ms - c->heartbeat_ms) <= TINT_UI_TIMEOUT_MS;
-}
-
-int tint_schedule_active(const TintConfig* c, int minute_of_day) {
-    if (!c->schedule) return 1;
-    if (minute_of_day < 0) return 1;                     // no clock: stay on
-    int s = c->sched_start, e = c->sched_end;
-    if (s == e) return 1;                                // degenerate: always
-    if (s < e) return (minute_of_day >= s && minute_of_day < e);
-    return (minute_of_day >= s || minute_of_day < e);    // wraps midnight
-}
-
-int tint_local_minute_of_day(void) {
-    u64 ts = 0;
-    if (R_FAILED(timeGetCurrentTime(TimeType_UserSystemClock, &ts))) return -1;
-    TimeCalendarTime cal;
-    TimeCalendarAdditionalInfo info;
-    memset(&cal, 0, sizeof(cal));
-    memset(&info, 0, sizeof(info));
-    if (R_FAILED(timeToCalendarTimeWithMyRule(ts, &cal, &info))) return -1;
-    return (int)cal.hour * 60 + (int)cal.minute;
 }
