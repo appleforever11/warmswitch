@@ -34,8 +34,10 @@ jobs:
 
       - name: Build (ctl NRO + daemon NSO)
         run: |
-          docker run --rm -v "$PWD:/ws" -w /ws -e DEVKITPRO=/opt/devkitpro "$IMAGE" \
-            make clean && make -j"$(nproc)"
+          docker run --rm -v "$PWD:/ws" -w /ws "$IMAGE" sh -c '
+            export DEVKITPRO=/opt/devkitpro
+            export PATH=/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH
+            make clean && make -j"$(nproc)"'
           ls -la warmswitch-ctl.nro plugins/warmswitch-daemon/warmswitch-daemon.nso
 
       - name: Stage release files
