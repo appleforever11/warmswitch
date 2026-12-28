@@ -61,8 +61,6 @@ jobs:
           SHA: ${{ steps.vars.outputs.sha }}
         run: |
           cat > notes.md <<EOF
-          Automated build of \`main\` at commit ${GITHUB_SHA}.
-
           ## Install on SD card
 
           | File | SD destination |
@@ -71,9 +69,11 @@ jobs:
           | \`toolbox.json\` | \`sdmc:/kaihen/plugins/warmswitch-daemon/toolbox.json\` |
           | \`warmswitch-ctl.nro\` | \`sdmc:/switch/warmswitch/warmswitch-ctl.nro\` |
 
-          If upgrading, stop the running plugin first (HEN menu → Stop, or create
-          \`sdmc:/switch/warmswitch-daemon/STOP\`), replace the files, and delete any
-          auto-generated \`warmswitch-daemon.nsp\` beside the \`.nso\`.
+          Also create \`sdmc:/kaihen/plugins/warmswitch-daemon/flags/manual.flag\` (empty file) if you don't want the plugin to start every time you load kaiHEN.
+
+          If upgrading, stop the running plugin first (create \`sdmc:/switch/warmswitch-daemon/STOP\`), replace the files, and delete any auto-generated \`warmswitch-daemon.nsp\` beside the \`.nso\`.
+
+          To use, open **WarmSwitch** in hbmenu.
 
           Checksums in \`SHA256SUMS\`.
           EOF
