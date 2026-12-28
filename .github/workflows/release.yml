@@ -54,6 +54,26 @@ jobs:
           echo "sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
           echo "tag=v${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
 
+      # brewstore catalogue package (HerXayah/brewstore-repo): one zip with the
+      # SD-card layout its schema maps onto the card.
+      - name: Build brewstore zip
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          python3 - "$TAG" <<'PY'
+          import sys, zipfile
+          tag = sys.argv[1]
+          name = f"warmswitch-{tag}.zip"
+          with zipfile.ZipFile(f"dist/{name}", "w", zipfile.ZIP_DEFLATED) as z:
+              z.write("warmswitch-ctl.nro", "switch/warmswitch/warmswitch-ctl.nro")
+              z.write("plugins/warmswitch-daemon/warmswitch-daemon.nso",
+                      "kaihen/plugins/warmswitch-daemon/warmswitch-daemon.nso")
+              z.write("plugins/warmswitch-daemon/toolbox.json",
+                      "kaihen/plugins/warmswitch-daemon/toolbox.json")
+          print("built", name)
+          PY
+          unzip -l "dist/warmswitch-$TAG.zip"
+
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -81,4 +101,5 @@ jobs:
             --title "Build ${GITHUB_RUN_NUMBER} (${SHA})" \
             --notes-file notes.md \
             --target "$GITHUB_SHA" \
-            dist/warmswitch-ctl.nro dist/warmswitch-daemon.nso dist/toolbox.json dist/SHA256SUMS
+            dist/warmswitch-ctl.nro dist/warmswitch-daemon.nso dist/toolbox.json dist/SHA256SUMS \
+            "dist/warmswitch-$TAG.zip"
