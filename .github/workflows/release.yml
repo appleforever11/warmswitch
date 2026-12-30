@@ -1,6 +1,6 @@
 name: Release on push to main
 
-# Every push to main: run host tests, build warmswitch-ctl.nro + warmswitch-daemon.nso
+# Every push to main: run host tests, build the app, daemon and Ultrahand overlay
 # in the Switch 2 devkit container (libounce + libkaihen), then publish a GitHub
 # Release tagged with the commit SHA so it never collides with hand-made tags
 # like v1.0.0. The container image is public on GHCR (anonymous pull).
@@ -25,6 +25,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out libultrahand for the Switch 2 overlay
+        uses: actions/checkout@v4
+        with:
+          repository: ppkantorski/libultrahand
+          ref: 285a73b18e9bc66fc83337b35d87f60c5c1f012f # v2.7.0
+          path: overlay/lib/libultrahand
+          persist-credentials: false
 
       - name: Host unit tests
         run: ./tests/run_tests.sh
@@ -32,21 +42,21 @@ jobs:
       - name: Pull devkit container
         run: docker pull "$IMAGE"
 
-      - name: Build (ctl NRO + daemon NSO)
+      - name: Build the app, daemon and Switch 2 overlay
         run: |
           docker run --rm -v "$PWD:/ws" -w /ws "$IMAGE" sh -c '
             export DEVKITPRO=/opt/devkitpro
             export PATH=/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH
-            make clean && make -j"$(nproc)"'
-          ls -la warmswitch-ctl.nro plugins/warmswitch-daemon/warmswitch-daemon.nso
+            make clean && make -j"$(nproc)" && make -C overlay ounce'
 
       - name: Stage release files
         run: |
           mkdir -p dist
           cp warmswitch-ctl.nro dist/
+          cp overlay/warmswitch-overlay.ovl dist/
           cp plugins/warmswitch-daemon/warmswitch-daemon.nso dist/
           cp plugins/warmswitch-daemon/toolbox.json dist/
-          (cd dist && sha256sum warmswitch-ctl.nro warmswitch-daemon.nso toolbox.json > SHA256SUMS)
+          (cd dist && sha256sum warmswitch-ctl.nro warmswitch-daemon.nso toolbox.json warmswitch-overlay.ovl > SHA256SUMS)
 
       - name: Compute release tag
         id: vars
@@ -64,12 +74,17 @@ jobs:
           import sys, zipfile
           tag = sys.argv[1]
           name = f"warmswitch-{tag}.zip"
+          overlay = "switch/.overlays/warmswitch-overlay.ovl"
           with zipfile.ZipFile(f"dist/{name}", "w", zipfile.ZIP_DEFLATED) as z:
               z.write("warmswitch-ctl.nro", "switch/warmswitch/warmswitch-ctl.nro")
+              z.write("dist/warmswitch-overlay.ovl", overlay)
               z.write("plugins/warmswitch-daemon/warmswitch-daemon.nso",
                       "kaihen/plugins/warmswitch-daemon/warmswitch-daemon.nso")
               z.write("plugins/warmswitch-daemon/toolbox.json",
                       "kaihen/plugins/warmswitch-daemon/toolbox.json")
+          with zipfile.ZipFile(f"dist/{name}") as z:
+              if not z.read(overlay).endswith(b"ULTR2"):
+                  sys.exit(f"{overlay} is missing the Switch 2 ULTR2 marker")
           print("built", name)
           PY
           unzip -l "dist/warmswitch-$TAG.zip"
@@ -88,12 +103,13 @@ jobs:
           | \`warmswitch-daemon.nso\` | \`sdmc:/kaihen/plugins/warmswitch-daemon/warmswitch-daemon.nso\` |
           | \`toolbox.json\` | \`sdmc:/kaihen/plugins/warmswitch-daemon/toolbox.json\` |
           | \`warmswitch-ctl.nro\` | \`sdmc:/switch/warmswitch/warmswitch-ctl.nro\` |
+          | \`warmswitch-overlay.ovl\` | \`sdmc:/switch/.overlays/warmswitch-overlay.ovl\` |
 
           Also create \`sdmc:/kaihen/plugins/warmswitch-daemon/flags/manual.flag\` (empty file) if you don't want the plugin to start every time you load kaiHEN.
 
-          If upgrading, stop the running plugin first (create \`sdmc:/switch/warmswitch-daemon/STOP\`), replace the files, and delete any auto-generated \`warmswitch-daemon.nsp\` beside the \`.nso\`.
+          If upgrading, stop the running plugin first (create \`sdmc:/switch/warmswitch-daemon/STOP\`), replace the files, and delete any auto-generated \`warmswitch-daemon.nsp\` beside the \`.nso\`. Remove \`STOP\` before starting WarmSwitch again.
 
-          To use, open **WarmSwitch** in hbmenu.
+          Install the Switch 2 build of [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay#switch-2) first. Open **WarmSwitch** in Ultrahand, adjust **Warmth** and turn on **Enable WarmSwitch tint**. If already on, toggle it off and back on. Hold your Ultrahand button combo to return. The hbmenu app provides a preview and advanced controls.
 
           Checksums in \`SHA256SUMS\`.
           EOF
@@ -101,5 +117,6 @@ jobs:
             --title "Build ${GITHUB_RUN_NUMBER} (${SHA})" \
             --notes-file notes.md \
             --target "$GITHUB_SHA" \
-            dist/warmswitch-ctl.nro dist/warmswitch-daemon.nso dist/toolbox.json dist/SHA256SUMS \
+            dist/warmswitch-ctl.nro dist/warmswitch-daemon.nso dist/toolbox.json \
+            dist/warmswitch-overlay.ovl dist/SHA256SUMS \
             "dist/warmswitch-$TAG.zip"

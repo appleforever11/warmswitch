@@ -1,8 +1,7 @@
 # warmswitch-overlay.ovl - the Ultrahand settings page (Switch 2, libultrahand).
-# Build in ounce-devkit from the overlay/ folder:
-#   docker run --rm -v /home/habs/swi/redtint/warmswitch/overlay:/work -w /work \
-#     -e DEVKITPRO=/opt/devkitpro ounce-devkit:latest make ounce
-# (libultrahand is provided by ../lib/libultrahand, a symlink into research/.)
+# From the repository root with libultrahand in overlay/lib/libultrahand:
+#   make -C overlay ounce
+# Mount the whole repository when using Docker so ../common is available.
 .SUFFIXES:
 
 ifeq ($(strip $(DEVKITPRO)),)
