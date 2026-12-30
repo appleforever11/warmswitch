@@ -26,6 +26,10 @@
 // so the two can never disagree for long.
 #pragma once
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <switch.h>
 
 #include "pkg.h"
@@ -61,3 +65,7 @@ int  tint_config_save(const TintConfig* c);
 
 // 1 while the config UI is on screen (fresh heartbeat).
 int  tint_config_ui_active(const TintConfig* c, u64 now_ms);
+
+#ifdef __cplusplus
+}
+#endif

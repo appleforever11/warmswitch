@@ -73,8 +73,8 @@ build/$(CTL).elf: $(OBJS)
 build/$(CTL).nacp:
 	nacptool --create "$(PKG_TITLE)" "$(PKG)" "0.3.0" build/$(CTL).nacp
 
-$(CTL).nro: build/$(CTL).elf build/$(CTL).nacp
-	elf2nro $< $@ --nacp=build/$(CTL).nacp
+$(CTL).nro: build/$(CTL).elf build/$(CTL).nacp icon.jpg
+	elf2nro $< $@ --nacp=build/$(CTL).nacp --icon=$(CURDIR)/icon.jpg
 
 clean:
 	rm -rf build $(CTL).nro

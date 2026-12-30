@@ -168,8 +168,8 @@ static void paint_config_ui(void* ctxv, u8* buf, u32 pitch, u32 w, u32 h) {
         tint_draw_text(buf, pitch, w, h, 552, 124, 2, "WARM", 255, 170, 120, 255);
 
         hint_line(buf, pitch, w, h, 152, "L/R OR LEFT/RIGHT: TEMPERATURE");
-        hint_line(buf, pitch, w, h, 176, "X: TINT ON/OFF    A: ADVANCED");
-        hint_line(buf, pitch, w, h, 200, "B: HIDE PANEL     STICK L: PLUGIN");
+        hint_line(buf, pitch, w, h, 176, "A: ADVANCED       STICK L: PLUGIN ON/OFF");
+        hint_line(buf, pitch, w, h, 200, "B: HIDE PANEL");
         char l4[64];
         snprintf(l4, sizeof(l4), "PLUS (+): EXIT    PLUGIN: %s", g_plugin_short);
         hint_line(buf, pitch, w, h, 224, l4);
@@ -199,7 +199,7 @@ static void paint_config_ui(void* ctxv, u8* buf, u32 pitch, u32 w, u32 h) {
 
         hint_line(buf, pitch, w, h, 166, "UP/DN: ALPHA    L/R: RED FLOOR");
         hint_line(buf, pitch, w, h, 190, "A: BACK TO TEMPERATURE");
-        hint_line(buf, pitch, w, h, 214, "X: TINT ON/OFF    B: HIDE PANEL");
+        hint_line(buf, pitch, w, h, 214, "B: HIDE PANEL     STICK L: PLUGIN ON/OFF");
         char l4[64];
         snprintf(l4, sizeof(l4), "PLUS (+): EXIT    PLUGIN: %s", g_plugin_short);
         hint_line(buf, pitch, w, h, 238, l4);
@@ -216,7 +216,7 @@ static void repaint(Screen0* s0, UiCtx* s) {
 static void save_config(const UiCtx* s) {
     TintConfig c;
     tint_config_load(&c);                 // keep autostop setting from disk
-    c.enabled  = s->enabled;
+    c.enabled  = 1;                       // no separate tint flag: the plugin's enable/disable is the only on/off
     c.a_pct    = (int)s->dim_pct;
     c.f        = (int)s->floor_v;
     c.ui_owner = 1;
@@ -229,7 +229,7 @@ static void save_config(const UiCtx* s) {
 static void release_config_ownership(const UiCtx* s) {
     TintConfig c;
     tint_config_load(&c);
-    c.enabled  = s->enabled;              // preserved, never forced to 0
+    c.enabled  = 1;                       // preserved: always 1 (no separate tint flag)
     c.a_pct    = (int)s->dim_pct;
     c.f        = (int)s->floor_v;
     c.ui_owner = 0;                       // clear UI ownership only
@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
     UiCtx s;
     s.dim_pct = (u32)cfg.a_pct;
     s.floor_v = (u32)cfg.f;
-    s.enabled = cfg.enabled;
+    s.enabled = 1;          // always on: there is no separate tint on/off flag anymore
     s.show_ui = 1;
     s.advanced = 0;
     s.nl_preset = nl_preset_match(s.dim_pct, s.floor_v);
@@ -433,11 +433,8 @@ int main(int argc, char** argv) {
         if (pressed & HidNpadButton_Plus) { tint_logf("+ pressed: exiting"); break; }
         {
             int changed = 0;
-            if (pressed & HidNpadButton_X) {
-                s.enabled = !s.enabled;
-                tint_logf("X: tint %s", s.enabled ? "ENABLED" : "DISABLED (tint removed entirely)");
-                changed = 1;
-            }
+            // X: no longer a tint on/off toggle (there is only the plugin's enable/disable,
+            // on the L-stick toggle; choosing a temperature implies tint on).
             if (pressed & HidNpadButton_A) {
                 s.advanced = !s.advanced;
                 tint_logf("A: %s view", s.advanced ? "ADVANCED" : "temperature");

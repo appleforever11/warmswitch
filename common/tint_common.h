@@ -1,6 +1,10 @@
 // tint_common.h - logging + clock shared by warmtint.nro and redtint.nso.
 #pragma once
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stdio.h>
 #include <switch.h>
 #include "pkg.h"
@@ -28,3 +32,7 @@ void tint_logf(const char* fmt, ...);
 #define TINT_KILL_PATH_SWITCH  PATH_STOP_SWITCH
 #define TINT_KILL_PATH_KAIHEN  PATH_STOP_KAIHEN
 int tint_kill_file_present(const char** out_path);
+
+#ifdef __cplusplus
+}
+#endif

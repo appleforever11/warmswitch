@@ -54,11 +54,13 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <switch.h>
 #include <switch2/services/vi2.h>
 #include <switch/services/audctl.h>
 #include <switch/services/gpio.h>
 #include <kaihen/plugin.h>
+#include <kaihen.h>
 
 #include "tint_common.h"
 #include "tint_config.h"
@@ -66,8 +68,14 @@
 #include "vi2_overlay.h"
 #include "sys_gate.h"
 #include "pkg.h"
+#include "uh_combo.h"
 
 // Plugin process setup (see <kaihen/plugin.h>).
+// C (GameChat) requires an applet resource user id, which a background kaiHEN plugin does NOT
+// have (AppletType_None -> aruid=0, and AppletType_LibraryApplet's appletInitialize() blocks
+// forever waiting to be shown). So the C button cannot be read from this daemon; the hand-off
+// to Ultrahand uses the configured button combo instead (read via hidGetNpadStatesSystemExt,
+// which needs no applet session).
 u32 __nx_applet_type     = AppletType_None;
 u32 __nx_fs_num_sessions = 3;
 void __appInit(void) {}
@@ -83,6 +91,98 @@ static volatile int g_present_tick = 0;
 
 static Service g_fs_root_srv;        // HEN's proxy root (borrowed, never closed)
 static int      g_sd_mounted = 0;
+
+// ------------------------------------------------- Ultrahand hand-off (open combo)
+// When the user holds Ultrahand's open combo, this daemon releases the vi2 overlay
+// and exits, then asks HEN to start nx-ovlloader so Ultrahand opens in our place.
+// We read the combo from Ultrahand's own config so it stays in sync automatically.
+#define UH_CONFIG_PATH       "sdmc:/config/ultrahand/config.ini"
+#define OVLOADER_PLUGIN_NAME "nx-ovlloader"
+static u64 g_uh_combo = 0;
+static int g_uh_handoff_done = 0;
+static int g_tint_wanted = 0;   // latched by TINT_REQUESTED, cleared on the Ultrahand combo
+
+static u64 read_uh_combo(void) {
+    FILE* f = fopen(UH_CONFIG_PATH, "r");
+    if (!f) return (u64)HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Down;  // stock default
+    char line[256];
+    char combo_text[128] = {0};
+    while (fgets(line, sizeof(line), f)) {
+        // find "key_combo=" (or mode_combos=), take everything to end of line
+        char* eq = strstr(line, "key_combo=");
+        if (!eq) eq = strstr(line, "mode_combos=");
+        if (eq) {
+            const char* v = eq + strlen(eq == line + 0 ? "" : "");
+            v = strchr(line, '=') + 1;
+            // trim
+            while (*v == ' ' || *v == '\t') ++v;
+            size_t n = 0;
+            while (v[n] && v[n] != '\r' && v[n] != '\n' && n + 1 < sizeof(combo_text)) { combo_text[n] = v[n]; ++n; }
+            combo_text[n] = 0;
+            break;
+        }
+    }
+    fclose(f);
+    if (!combo_text[0]) return (u64)HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Down;
+    u64 m = uh_combo_from_text(combo_text);
+    return m ? m : ((u64)HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Down);
+}
+
+// Open a HEN homebrew session from inside this plugin (the nx2-imgui Link_OpenHen pattern).
+// kaihenGetRoSession uses the hbloader override, which a plugin does NOT have. A plugin opens
+// ldr:ro itself with smGetService, calls kaihenAttachProcess to bind RO to its own process,
+// then kaihenOpenHomebrewSession. ro is closed on return; the HEN session is owned by the caller.
+static int open_hen(Service* out_hen) {
+    Service ro = {0};
+    Result rc = smGetService(&ro, "ldr:ro");
+    if (R_FAILED(rc)) { tint_logf("[handoff] smGetService(ldr:ro) rc=%#x", rc); return 0; }
+    rc = kaihenAttachProcess(&ro);
+    if (R_FAILED(rc)) { tint_logf("[handoff] kaihenAttachProcess rc=%#x", rc); serviceClose(&ro); return 0; }
+    rc = kaihenOpenHomebrewSession(&ro, out_hen);
+    serviceClose(&ro);
+    if (R_FAILED(rc)) { tint_logf("[handoff] OpenHomebrewSession rc=%#x", rc); return 0; }
+    return 1;
+}
+
+// Ask HEN to start nx-ovlloader (used on the hand-off out of the daemon).
+static void start_ultrahand(void) {
+    Service hen;
+    if (!open_hen(&hen)) return;
+    HenPluginName name;
+    memset(&name, 0, sizeof(name));
+    snprintf(name.name, sizeof(name.name), "%s", OVLOADER_PLUGIN_NAME);
+    Result rc = henRunPluginAction(&hen, &name, HenPluginAction_Start);
+    tint_logf("[handoff] start %s rc=%#x", OVLOADER_PLUGIN_NAME, rc);
+    serviceClose(&hen);
+}
+
+// ------------------------------------------------- tint on demand (Ultrahand hand-off)
+#define WS_TINT_REQUEST_FLAG "sdmc:/switch/warmswitch-daemon/TINT_REQUESTED"
+
+static int tint_requested(void) {
+    struct stat st;
+    return stat(WS_TINT_REQUEST_FLAG, &st) == 0;
+}
+static void clear_tint_request(void) { remove(WS_TINT_REQUEST_FLAG); }
+
+// Stop nx-ovlloader (a DIFFERENT process, so ForceStop is safe here -- we are not killing
+// ourselves). This frees vi2:v for us to take. Used when the Ultrahand overlay requests the tint.
+static void kill_ultrahand_loader(void) {
+    Service hen;
+    if (!open_hen(&hen)) return;
+    HenPluginName name;
+    memset(&name, 0, sizeof(name));
+    snprintf(name.name, sizeof(name.name), "%s", OVLOADER_PLUGIN_NAME);
+    Result rc = henRunPluginAction(&hen, &name, HenPluginAction_ForceStop);
+    tint_logf("[handoff] ForceStop %s rc=%#x", OVLOADER_PLUGIN_NAME, rc);
+    serviceClose(&hen);
+}
+
+// Open the overlay on demand. Returns 1 once vi2:v is held and the layer is ready.
+// (Definitions live after the Plugin typedef below.)
+typedef struct Plugin Plugin;
+static int  ensure_overlay_up(Plugin* p);
+static void release_overlay(Plugin* p);
 
 // ------------------------------------------------------------------ SD card
 // Mount the SD card through HEN's FS proxy root WITHOUT touching the shared
@@ -220,6 +320,24 @@ static void read_sys_buttons(int* home, int* power, int* b, int* a, int* touchin
         if (y > 720) y = 720;
         *tx = x; *ty = y;
     }
+}
+
+// Full current HidNpadButton bitmask across all pads (used for the Ultrahand combo).
+static u64 read_all_buttons(void) {
+    if (!daemon_hid_ok) return 0;
+    u64 mask = 0;
+    static const HidNpadIdType ids[] = {
+        HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4,
+        HidNpadIdType_No5, HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8,
+        HidNpadIdType_Handheld
+    };
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+        HidNpadSystemExtState st;
+        if (hidGetNpadStatesSystemExt(ids[i], &st, 1) == 1 &&
+            (st.attributes & HidNpadAttribute_IsConnected) != 0)
+            mask |= st.buttons;
+    }
+    return mask;
 }
 
 static int s_pdm_open = 0;
@@ -477,12 +595,12 @@ static void plugin_log_line(const char* line) {
 }
 
 // ------------------------------------------------------------------ plugin
-typedef struct {
+struct Plugin {
     Vi2Overlay ov;
     int ov_up;            // overlay initialized and not yet torn down
     int showing;          // the tint is currently composited
     u64 behind_pid;       // screen0 currently routed to this PID
-} Plugin;
+};
 
 static void teardown_overlay(Plugin* p) {
     if (!p->ov_up) return;
@@ -491,6 +609,29 @@ static void teardown_overlay(Plugin* p) {
     p->ov_up = 0;
     p->showing = 0;
     p->behind_pid = 0;
+}
+
+// Open the overlay on demand. Returns 1 once vi2:v is held and the layer is ready.
+static int ensure_overlay_up(Plugin* p) {
+    if (p->ov_up) return 1;
+    Result rc = vi2_overlay_init(&p->ov);
+    if (R_FAILED(rc)) {
+        // 0x1872 / 0x615: still held by the loader (we just asked it to exit) -- keep waiting.
+        static int s_wait_log = 0;
+        if ((s_wait_log++ % 10) == 0)
+            tint_logf("[daemon] waiting for vi2:v (rc=%#x)", rc);
+        return 0;
+    }
+    p->ov_up = 1;
+    tint_logf("[daemon] vi2:v acquired (overlay up, m2 OFF)");
+    return 1;
+}
+
+// Release the overlay completely (m2 OFF, layer empty, session closed) without exiting the daemon.
+static void release_overlay(Plugin* p) {
+    if (!p->ov_up) return;
+    teardown_overlay(p);   // m2 OFF first, then vi2_overlay_shutdown (closes vi2:v)
+    tint_logf("[daemon] vi2:v released");
 }
 
 // Remove the tint from the screen completely (keep the overlay allocated so a
@@ -586,23 +727,12 @@ static int plugin_work(void* ctx) {
     Plugin p;
     memset(&p, 0, sizeof(p));
     g_plugin = &p;
-
-    Result vorc = vi2_overlay_init(&p.ov);
-    for (int i = 0; i < 3 && R_FAILED(vorc); i++) {
-        if (g_sd_mounted && tint_kill_file_present(&kill_path)) { vi2_overlay_shutdown(&p.ov); if (svc.started) pluginServiceStop(&svc); sd_unmount(); return 0; }
-        tint_logf("[daemon] overlay init rc=%#x, retry %d/3", vorc, i + 1);
-        svcSleepThread(1000000000LL);
-        vorc = vi2_overlay_init(&p.ov);
-    }
-    if (R_FAILED(vorc)) {
-        tint_logf("[daemon] FATAL: overlay init failed rc=%#x", vorc);
-        vi2_overlay_shutdown(&p.ov);
-        if (svc.started) pluginServiceStop(&svc);
-        sd_unmount();
-        return (int)vorc;
-    }
-    p.ov_up = 1;
-    tint_logf("[daemon] overlay up (blend=2 premultiplied, starts hidden, m2 OFF)");
+    // NOTE: we deliberately do NOT open vi2:v here. The daemon runs persistently from boot and
+    // idles WITHOUT holding the grvisor session, so Ultrahand (or any other overlay) is free to
+    // own it. We only open vi2:v when a tint is requested (TINT_REQUESTED flag from the Ultrahand
+    // overlay), and we release it again on the Ultrahand combo. The overlay is opened on demand
+    // inside the main loop (see ensure_overlay_up / release_overlay below).
+    p.ov_up = 0;
 
     // Now that the overlay and SD are up, publish the control service so HEN
     // lists us and Stop/Restart become a clean exit (instead of
@@ -623,6 +753,8 @@ static int plugin_work(void* ctx) {
     }
 
     const u64 t_start = tint_now_ms();
+    g_uh_combo = read_uh_combo();
+    tint_logf("[handoff] Ultrahand open combo mask = %#llx (hold to return to Ultrahand)", (unsigned long long)g_uh_combo);
     int autostop_sec = -1;
     u64 last_key = 0xFFFF;
     int focus_tick = 0;
@@ -645,6 +777,32 @@ static int plugin_work(void* ctx) {
             tint_logf("[daemon] HEN exit request: teardown and exit");
             exit_reason = "HEN stop";
             break;
+        }
+
+        // 2b) Ultrahand open combo: release vi2:v and hand the screen back to Ultrahand.
+        if (g_uh_combo && !g_uh_handoff_done) {
+            const u64 held = read_all_buttons();
+            if ((held & g_uh_combo) == g_uh_combo) {
+                tint_logf("[handoff] Ultrahand combo held (%#llx): releasing vi2:v and starting nx-ovlloader", (unsigned long long)held);
+                g_uh_handoff_done = 1;
+                g_tint_wanted = 0;
+                release_overlay(&p);     // free the session for the loader to re-open
+                gate_shutdown();
+                start_ultrahand();
+                if (svc.started) pluginServiceStop(&svc);
+                sd_unmount();
+                return 0;
+            }
+        }
+
+        // 2c) Tint requested by the Ultrahand overlay: kill the loader (a different process, so
+        // ForceStop is safe) and take vi2:v for ourselves. The daemon then tints until the combo.
+        if (tint_requested()) {
+            clear_tint_request();
+            g_tint_wanted = 1;
+            tint_logf("[handoff] tint requested by Ultrahand overlay: ForceStop nx-ovlloader");
+            kill_ultrahand_loader();
+            // ensure_overlay_up below will wait for the session to actually free.
         }
 
         const u64 now = tint_now_ms();
@@ -692,7 +850,7 @@ static int plugin_work(void* ctx) {
             }
         }
 
-        const int want = cfg.enabled && g_sd_mounted && gate_allow;
+        const int want = g_tint_wanted && cfg.enabled && g_sd_mounted && gate_allow;
 
         if (!want) {
             const char* why = !g_sd_mounted ? "no SD card" :
@@ -702,6 +860,11 @@ static int plugin_work(void* ctx) {
             hide_tint(&p, why);
             continue;
         }
+
+        // Open vi2:v on demand (only when we actually want to tint). If another holder still owns
+        // it (the loader we just ForceStopped hasn't fully exited), ensure_overlay_up waits; we
+        // skip this tick rather than fail.
+        if (!ensure_overlay_up(&p)) continue;
 
         const u64 key = ((u64)(u32)cfg.a_pct << 8) | (u64)(u32)cfg.f;
         if (!p.showing) {
